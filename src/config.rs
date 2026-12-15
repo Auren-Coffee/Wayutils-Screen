@@ -238,8 +238,9 @@ mode = "region"
 # use the captured region's own size.
 # resolution = "1920x1080"
 
-# Default --fps for --record.
-# fps = 12
+# Default --fps for --record. Leave unset for automatic: the highest rate your
+# machine can grab (up to 144). Set e.g. 60 to cap it.
+# fps = 60
 
 # Capture system audio (via PulseAudio/PipeWire) into recordings.
 audio = false

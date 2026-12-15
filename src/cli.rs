@@ -163,7 +163,7 @@ pub struct Args {
     pub resolution: Option<(u32, u32)>,
 
     /// With --record, the recording frame rate (defaults to the value in
-    /// config.toml's [recording] fps, or 12 if that is also unset).
+    /// config.toml's [recording] fps, or automatic: the highest rate the machine can grab, up to 144).
     #[arg(long)]
     pub fps: Option<u32>,
 

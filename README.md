@@ -179,7 +179,7 @@ video_dir = "~/Videos/Wayutils-Screen"     # default save location for recording
 mode = "region"          # "region" or "fullscreen" - fullscreen wins even over a
                           # manually selected region, e.g. from the preview's Record button
 resolution = "1920x1080" # default --resolution when --record omits it
-fps = 12                 # default --fps when --record omits it
+# fps = 60               # cap fps; unset = automatic (max the machine can grab, up to 144)
 audio = false             # capture system audio (PulseAudio/PipeWire) into recordings
 ```
 
@@ -477,7 +477,7 @@ Options:
 
       --fps <FPS>
       With --record, set the recording frame rate. Falls back to
-      config.toml's [recording] fps, then to 12.
+      config.toml's [recording] fps, then to automatic (up to 144).
 
       --monitor <N>
       With --record and fullscreen, record monitor N (1 = leftmost/topmost).

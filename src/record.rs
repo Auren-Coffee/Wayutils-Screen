@@ -126,7 +126,13 @@ fn run_with_region(args: &Args, config: &Config, region: Region) -> Result<()> {
     let (mut out_w, mut out_h) = configured_resolution.unwrap_or((capture_w, capture_h));
     out_w = round_down_even(out_w).max(2);
     out_h = round_down_even(out_h).max(2);
-    let fps = args.fps.or(config.record_fps).unwrap_or(12).max(1);
+    // An explicit --fps / config.toml `[recording] fps` always wins (e.g. 60).
+    // Otherwise pick the highest rate this machine can actually grab, capped
+    // at MAX_AUTO_FPS, by timing a few real captures.
+    let fps = match args.fps.or(config.record_fps) {
+        Some(f) => f.max(1),
+        None => probe_max_fps(&capturer, &region),
+    };
     // --audio / --no-audio beat config.toml's [recording] audio.
     let capture_audio = if args.no_audio {
         false
@@ -189,7 +195,6 @@ fn run_with_region(args: &Args, config: &Config, region: Region) -> Result<()> {
         if capture_audio { " (+ system audio)" } else { "" }
     );
 
-    let frame_interval = Duration::from_secs_f64(1.0 / fps as f64);
     let mut frame = first_frame;
     let mut frame_count: u64 = 0;
     let started_at = Instant::now();
@@ -209,10 +214,29 @@ fn run_with_region(args: &Args, config: &Config, region: Region) -> Result<()> {
     let max_consecutive_capture_failures = (fps * 2).max(10);
     let mut consecutive_capture_failures: u32 = 0;
 
+    // Wall-clock pacing. ffmpeg is told the raw stream is a constant `fps`,
+    // so the number of frames written MUST track real elapsed (un-paused)
+    // time. Grabbing a frame can take longer than `frame_interval`; if we
+    // wrote exactly one frame per grab, the video would hold fewer frames
+    // than the nominal rate implies and play back sped up. Instead, whenever
+    // a grab runs late we repeat the latest frame to fill the gap.
+    let mut paused_total = Duration::ZERO;
+    let mut pause_began: Option<Instant> = None;
+    let mut first = true;
+
     loop {
         if let Some(decision) = poll_stop(&stop_from_stdin, &command_sources, &mut child, &mut paused) {
             explicit_decision = decision;
             break;
+        }
+        // Track time spent paused so it is excluded from the video timeline.
+        match (paused, pause_began) {
+            (true, None) => pause_began = Some(Instant::now()),
+            (false, Some(t)) => {
+                paused_total += t.elapsed();
+                pause_began = None;
+            }
+            _ => {}
         }
         // Keep the toolbar's pause/resume glyph right whichever way (click,
         // Space, global hotkey) the recording was paused.
@@ -224,9 +248,60 @@ fn run_with_region(args: &Args, config: &Config, region: Region) -> Result<()> {
             continue;
         }
 
-        let tick_start = Instant::now();
+        let active = started_at.elapsed().saturating_sub(paused_total);
+
+        // Wait (in short slices, so stop/pause stay responsive) until the
+        // next frame slot on the timeline is due.
+        if !first {
+            let next_slot = Duration::from_secs_f64(frame_count as f64 / fps as f64);
+            if active < next_slot {
+                thread::sleep((next_slot - active).min(Duration::from_millis(20)));
+                continue;
+            }
+            match capturer.capture(&region) {
+                Ok(next) => {
+                    frame = next;
+                    consecutive_capture_failures = 0;
+                }
+                Err(err) => {
+                    consecutive_capture_failures += 1;
+                    log::warn!(
+                        "frame capture failed ({consecutive_capture_failures}/{max_consecutive_capture_failures}): {err}"
+                    );
+                    if consecutive_capture_failures >= max_consecutive_capture_failures {
+                        eprintln!(
+                            "Lost the capture region for {consecutive_capture_failures} frames in a \
+                             row ({err}); stopping the recording."
+                        );
+                        capture_lost = true;
+                        break;
+                    }
+                    // Otherwise keep the previous frame and retry next slot.
+                }
+            }
+        }
+        first = false;
+
+        // How many frames the timeline says should exist by now (including
+        // the one we're about to write); write the latest frame that many
+        // times minus what's already been written.
+        let active_now = started_at.elapsed().saturating_sub(paused_total);
+        let due_total = (active_now.as_secs_f64() * fps as f64).floor() as u64 + 1;
+        let mut due = due_total.saturating_sub(frame_count).max(1);
+        if let Some(max) = max_frames {
+            due = due.min(max.saturating_sub(frame_count).max(1));
+        }
+
         let normalized = normalize_frame(&frame, capture_w, capture_h);
-        if stdin.write_all(normalized.as_raw()).is_err() {
+        let mut pipe_broken = false;
+        for _ in 0..due {
+            if stdin.write_all(normalized.as_raw()).is_err() {
+                pipe_broken = true;
+                break;
+            }
+            frame_count += 1;
+        }
+        if pipe_broken {
             // A broken pipe right as we're already stopping (Ctrl+C/Enter)
             // just means ffmpeg got there first - not a real failure.
             if !should_stop(&stop_from_stdin) {
@@ -235,53 +310,11 @@ fn run_with_region(args: &Args, config: &Config, region: Region) -> Result<()> {
             }
             break;
         }
-        frame_count += 1;
 
         // --duration counts recorded frames, so time spent paused is free.
         if max_frames.is_some_and(|max| frame_count >= max) {
             explicit_decision = Some(SaveDecision::Save);
             break;
-        }
-
-        let elapsed = tick_start.elapsed();
-        if elapsed < frame_interval {
-            thread::sleep(frame_interval - elapsed);
-        }
-
-        if let Some(decision) = poll_stop(&stop_from_stdin, &command_sources, &mut child, &mut paused) {
-            explicit_decision = decision;
-            break;
-        }
-        if paused {
-            continue;
-        }
-
-        match capturer.capture(&region) {
-            Ok(next) => {
-                frame = next;
-                consecutive_capture_failures = 0;
-            }
-            Err(err) => {
-                consecutive_capture_failures += 1;
-                log::warn!(
-                    "frame capture failed ({consecutive_capture_failures}/{max_consecutive_capture_failures}): {err}"
-                );
-                if consecutive_capture_failures >= max_consecutive_capture_failures {
-                    // Visible, not just logged: a log::warn! is invisible
-                    // with the default log level, which is exactly how this
-                    // used to fail silently - the recording would stop but
-                    // nothing told you until you pressed Enter/Ctrl+C
-                    // yourself and only then saw it finish immediately.
-                    eprintln!(
-                        "Lost the capture region for {consecutive_capture_failures} frames in a \
-                         row ({err}); stopping the recording."
-                    );
-                    capture_lost = true;
-                    break;
-                }
-                // Otherwise: keep the previous frame on screen and try
-                // again next tick instead of ending the recording.
-            }
         }
     }
 
@@ -346,6 +379,33 @@ fn run_with_region(args: &Args, config: &Config, region: Region) -> Result<()> {
     }
 
     Ok(())
+}
+
+/// Highest frame rate chosen automatically when no fps is configured
+/// (matches a 144 Hz display).
+const MAX_AUTO_FPS: u32 = 144;
+const MIN_AUTO_FPS: u32 = 10;
+
+/// Times a handful of real grabs and returns the frame rate the capture
+/// backend can sustain, clamped to `MIN_AUTO_FPS..=MAX_AUTO_FPS`. Uses the
+/// 75th-percentile grab time (not the mean) so busy-screen spikes don't
+/// make the recording fall behind and fill up with repeated frames.
+fn probe_max_fps(capturer: &Capturer, region: &Region) -> u32 {
+    let mut times: Vec<f64> = Vec::new();
+    for _ in 0..12 {
+        let t = Instant::now();
+        if capturer.capture(region).is_ok() {
+            times.push(t.elapsed().as_secs_f64());
+        }
+    }
+    if times.len() < 4 {
+        return 30;
+    }
+    times.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let p75 = times[(times.len() * 3 / 4).min(times.len() - 1)].max(1e-4);
+    let fps = ((1.0 / p75).floor() as u32).clamp(MIN_AUTO_FPS, MAX_AUTO_FPS);
+    log::info!("auto fps: p75 grab {:.1} ms -> {fps} fps", p75 * 1000.0);
+    fps
 }
 
 /// Prints a one-line-per-second countdown before recording starts.
