@@ -96,7 +96,7 @@
             '';
 
             meta = {
-              homepage = "https://github.com/shlok2721-web/Wayutils-Screen";
+              homepage = "https://github.com/Auren-Coffee/Wayutils-Screen";
               description = "A scrolling screenshot tool for Wayland write in Rust.";
               license = with lib.licenses; [
                 mit

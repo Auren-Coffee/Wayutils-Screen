@@ -14,7 +14,7 @@ tag="v${pkgver}"
 
 pkgname="Wayutils-Screen-bin"
 pkgrel="${AUR_PKGREL:-1}"
-project_url="https://github.com/shlok2721-web/Wayutils-Screen"
+project_url="https://github.com/Auren-Coffee/Wayutils-Screen"
 asset="Wayutils-Screen-archlinux-x86_64.zip"
 asset_url="${project_url}/releases/download/${tag}/${asset}"
 source_name="${pkgname}-${pkgver}.zip"

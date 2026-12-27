@@ -75,7 +75,7 @@ Priority: optional
 Maintainer: Snemc-s <snemc@snemc.cn>
 Build-Depends: debhelper-compat (= 13)
 Standards-Version: 4.7.0
-Homepage: https://github.com/shlok2721-web/Wayutils-Screen
+Homepage: https://github.com/Auren-Coffee/Wayutils-Screen
 
 Package: $pkgname
 Architecture: any
@@ -110,7 +110,7 @@ Priority: optional
 Architecture: $arch
 Installed-Size: $installed_size
 Maintainer: Snemc-s <snemc@snemc.cn>
-Homepage: https://github.com/shlok2721-web/Wayutils-Screen
+Homepage: https://github.com/Auren-Coffee/Wayutils-Screen
 Depends: $depends
 Recommends: wl-clipboard | xclip
 Description: Scrolling screenshot tool for Wayland
